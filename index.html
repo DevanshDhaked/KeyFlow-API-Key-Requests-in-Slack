@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Key Requests at Kestrel: prototype</title>
+<style>
+  :root {
+    --ink: #1d1c1d; --muted: #616061; --line: #e2e2e2; --bg: #f8f8f8;
+    --side: #3f0e40; --side2: #350d36; --sideText: #cfc3cf;
+    --brand: #2f5d50; --brandSoft: #e8f0ed;
+    --low: #1f7a4d; --lowBg: #e3f4ea; --med: #9a6200; --medBg: #fdf1dc; --high: #b42318; --highBg: #fde8e6;
+    --blue: #1264a3;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 15px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--ink); background: #eceff1; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #7fb3e0; outline-offset: 1px; }
+
+  /* Prototype controls */
+  .proto { background: var(--brand); color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  .proto h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .proto .tag { font-size: 12px; opacity: .8; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab { border: 1px solid rgba(255,255,255,.45); background: transparent; color: #fff; padding: 5px 10px; border-radius: 6px; font-size: 13px; }
+  .tab[aria-pressed="true"] { background: #fff; color: var(--brand); font-weight: 600; }
+  .seg { display: flex; border: 1px solid rgba(255,255,255,.45); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; background: transparent; color: #fff; padding: 5px 10px; font-size: 13px; }
+  .seg button[aria-pressed="true"] { background: #fff; color: var(--brand); font-weight: 600; }
+  .reset { margin-left: auto; border: 0; background: rgba(255,255,255,.15); color: #fff; padding: 5px 10px; border-radius: 6px; font-size: 13px; }
+  /* Tutorial bubble: floats above everything so it reads as a guide, not part of the product */
+  .guides { position: fixed; top: 50%; right: 18px; transform: translateY(-50%); width: 270px; z-index: 15; display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+  .gextra { display: flex; flex-direction: column; gap: 14px; }
+  .guide.min + .gextra { display: none; }
+  .guide.min { align-self: flex-end; }
+  .guide { background: #fff7cc; color: #3d3200; border: 2px solid #f2c94c; border-radius: 14px; padding: 10px 14px 12px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+  .guide .gh { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8a6d00; margin-bottom: 4px; }
+  .guide .gx { border: 0; background: transparent; color: #8a6d00; font-size: 16px; line-height: 1; padding: 0 2px; }
+  .guide b { color: #5c4500; }
+  .guide.min { width: auto; padding: 6px 12px; }
+  .guide.min .gt, .guide.min .gx { display: none; }
+  .guide.min .gh { margin: 0; cursor: pointer; }
+  /* Closed tutorial blinks yellow ↔ light green so it's easy to find again */
+  .guide.min { animation: guideBlink 1.2s ease-in-out infinite; }
+  @keyframes guideBlink { 0%, 100% { background: #fff7cc; border-color: #f2c94c; } 50% { background: #d9f7e3; border-color: #6fcf97; } }
+  @media (prefers-reduced-motion: reduce) { .guide.min { animation: none; } }
+  /* Curved pointers from the tutorial to what it's talking about */
+  .pointers { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 16; pointer-events: none; overflow: visible; }
+  .pointers path.arrow { fill: none; stroke: #e0a800; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 7 6; animation: march 1s linear infinite; }
+  .pointers .ring { fill: none; stroke: #e0a800; stroke-width: 2.5; animation: pulse 1.4s ease-in-out infinite; }
+  .scrollhint { position: fixed; z-index: 17; transform: translateX(-50%); background: #fff7cc; color: #5c4500; border: 2px solid #e0a800; border-radius: 999px; padding: 5px 14px; font-size: 13px; font-weight: 700; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+  @keyframes march { to { stroke-dashoffset: -13; } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .pointers path.arrow, .pointers .ring { animation: none; } }
+
+  /* Slack-like frame */
+  .proto { flex: none; }
+  .app { display: grid; grid-template-columns: 230px 1fr; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; margin: 12px; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.12); background: #fff; }
+  .side { background: var(--side); color: var(--sideText); padding: 12px 0; overflow-y: auto; }
+  .ws { color: #fff; font-weight: 700; padding: 0 16px 10px; border-bottom: 1px solid #5a2a5b; margin-bottom: 8px; }
+  .ws small { display: block; font-weight: 400; color: var(--sideText); font-size: 12px; }
+  .side h4 { font-size: 13px; font-weight: 500; margin: 12px 16px 4px; color: var(--sideText); }
+  .side .item { padding: 3px 16px; font-size: 14px; }
+  .side .item.active { background: #1164a3; color: #fff; }
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .chanhead { padding: 10px 18px; border-bottom: 1px solid var(--line); font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .chanhead .bot { width: 26px; height: 26px; border-radius: 6px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 14px; }
+  .chanhead small { font-weight: 400; color: var(--muted); }
+  .feed { flex: 1; overflow-y: auto; padding: 14px 18px; background: #fff; }
+  .composer { border-top: 1px solid var(--line); padding: 10px 18px 14px; }
+  .composer .box { border: 1px solid #bbb; border-radius: 8px; padding: 9px 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+
+  .msg { display: grid; grid-template-columns: 38px 1fr; gap: 10px; margin-bottom: 16px; }
+  .avatar { width: 38px; height: 38px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; }
+  .who { font-weight: 700; } .who small { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 12px; }
+  .card { border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: 6px; padding: 10px 12px; margin-top: 6px; background: #fff; max-width: 640px; }
+  .card.warn { border-left-color: var(--med); } .card.bad { border-left-color: var(--high); } .card.good { border-left-color: var(--low); }
+  .card h5 { margin: 0 0 6px; font-size: 15px; }
+  .kv { display: grid; grid-template-columns: 170px 1fr; gap: 3px 12px; font-size: 14px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .btn { border: 1px solid #bbb; background: #fff; padding: 6px 12px; border-radius: 6px; font-size: 14px; font-weight: 600; }
+  .btn.primary { background: #007a5a; border-color: #007a5a; color: #fff; }
+  .btn.blue { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .btn.danger { color: var(--high); border-color: #e6a29b; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .risk { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 10px; vertical-align: 1px; }
+  .risk.Low { color: var(--low); background: var(--lowBg); } .risk.Medium { color: var(--med); background: var(--medBg); } .risk.High { color: var(--high); background: var(--highBg); }
+  .risk.Emergency { color: #fff; background: var(--high); }
+  .pill { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 10px; background: #eef1f3; color: #333; }
+  .track { display: flex; gap: 0; margin: 8px 0 2px; font-size: 13px; flex-wrap: wrap; }
+  .track span { padding: 3px 10px; background: #eef1f3; color: var(--muted); margin-right: 2px; }
+  .track span.done { background: var(--lowBg); color: var(--low); font-weight: 600; }
+  .track span.now { background: var(--medBg); color: var(--med); font-weight: 600; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .hint { font-size: 13px; color: var(--muted); }
+
+  /* Modal */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; padding: 16px; z-index: 10; }
+  .modal { background: #fff; border-radius: 10px; width: min(640px, 100%); height: min(620px, 90vh); display: flex; flex-direction: column; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .mhead { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .mhead h2 { font-size: 18px; margin: 0; }
+  .steps { font-size: 13px; color: var(--muted); }
+  .mbody { padding: 16px 20px; overflow-y: auto; flex: 1; }
+  .mfoot { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; }
+  label.f { display: block; font-weight: 700; margin: 12px 0 4px; font-size: 14px; }
+  label.f:first-child { margin-top: 0; }
+  .f small { font-weight: 400; color: var(--muted); }
+  input[type=text], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid #bbb; border-radius: 6px; font: inherit; font-size: 14px; }
+  textarea { min-height: 54px; resize: vertical; }
+  .opts { display: grid; gap: 8px; }
+  .opt { border: 1px solid #ccc; border-radius: 8px; padding: 9px 12px; display: flex; gap: 10px; align-items: flex-start; cursor: pointer; text-align: left; background: #fff; width: 100%; }
+  .opt[aria-checked="true"] { border-color: var(--blue); background: #f2f8fd; box-shadow: 0 0 0 1px var(--blue); }
+  .opt:disabled { opacity: .5; cursor: not-allowed; }
+  .opt .t { font-weight: 600; } .opt .d { font-size: 13px; color: var(--muted); }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tools .opt { width: auto; padding: 6px 12px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-top: 8px; }
+  .check input { margin-top: 3px; }
+  .similar { border: 1px solid #f0dca0; background: #fffbeb; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+  .similar h6 { margin: 0 0 6px; font-size: 14px; }
+  .simkey { border-top: 1px dashed #e8d9a8; padding-top: 8px; margin-top: 8px; font-size: 14px; }
+  .emerg { border: 1px solid #f3b8b2; background: #fff5f4; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .less { background: #f6f8fa; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+  .sr { position: absolute; left: -9999px; }
+
+  @media (max-width: 760px) {
+    body { height: auto; }
+    .app { grid-template-columns: 1fr; grid-template-rows: auto; min-height: 80vh; }
+    .side { display: none; }
+    .kv { grid-template-columns: 1fr; } .kv dt { margin-top: 4px; }
+    .row2 { grid-template-columns: 1fr; }
+    /* Phone: the tutorial starts closed, at the top, so it never covers the buttons */
+    .guides { top: 8px; right: 8px; left: auto; width: min(300px, 80vw); transform: none; }
+    .gextra, .pointers { display: none; }
+  }
+  /* Smaller laptops: keep the form and cards clear of the tutorial */
+  @media (min-width: 761px) and (max-width: 1260px) {
+    .overlay { padding-right: 304px; }
+    .feed { padding-right: 300px; }
+    .kv { grid-template-columns: 130px 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header class="proto">
+  <div><h1>Kestrel · Key Requests</h1><div class="tag">Clickable prototype · mock data · nothing is real</div></div>
+  <div class="tabs" role="group" aria-label="Scenario" id="tabs"></div>
+  <div class="seg" role="group" aria-label="Whose screen" id="seg"></div>
+  <button class="reset" id="reset">Restart scenario</button>
+</header>
+<div class="guides" id="guides"><aside class="guide" id="guide" aria-label="Tutorial"><div class="gh" data-act="gopen">💡 Tutorial<button class="gx" data-act="gmin" aria-label="Hide tutorial">×</button></div><div class="gt" id="gtext" aria-live="polite"></div></aside><div class="gextra" id="gextra" aria-live="polite"></div></div>
+
+<div class="app">
+  <nav class="side" id="side" aria-label="Workspace"></nav>
+  <main class="main">
+    <div class="chanhead" id="chanhead"></div>
+    <div class="feed" id="feed" aria-live="polite"></div>
+    <div class="composer" id="composer"></div>
+  </main>
+</div>
+<div id="modal"></div>
+<button class="scrollhint" id="scrollhint" hidden></button>
+<svg class="pointers" id="pointers" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#e0a800"/></marker></defs><g id="pgroup"></g></svg>
+
+<script>
+/* ---------- Mock data (from kestrel-mock-data.xlsx) ---------- */
+const PEOPLE = {
+  ananya:{ name: "Ananya Iyer",     role: "Analyst, Support Ops",      color: "#7b3fa0" },
+  arjun: { name: "Arjun Mehta",     role: "Engineer, Platform",        color: "#1d7a8c" },
+  kavya: { name: "Kavya Reddy",     role: "Engineer, Payments",        color: "#b5562b" },
+  rohan: { name: "Rohan Verma",     role: "Engineer on call, Billing", color: "#2b6cb0" },
+  vikram:{ name: "Vikram Nair",     role: "GitHub admin",              color: "#38761d" },
+  meera: { name: "Meera Joshi",     role: "Security",                  color: "#a61c3c" },
+  aditya:{ name: "Aditya Rao",      role: "Owner of K01 deploy-bot",   color: "#5b5ea6" },
+  neha:  { name: "Neha Gupta",      role: "Salesforce admin",          color: "#8a5a00" },
+  karan: { name: "Karan Malhotra",  role: "Zendesk admin",             color: "#4a6572" },
+  divya: { name: "Divya Menon",     role: "Slack admin",               color: "#6d4c41" },
+};
+
+const CATALOG = {
+  Zendesk: [
+    { id: "zd-counts", label: "Read ticket counts and stats", desc: "Numbers only, no ticket content or customer details", risk: "Low" },
+    { id: "zd-read",   label: "Read full tickets",            desc: "Includes customer messages and contact details", risk: "Medium" },
+    { id: "zd-admin",  label: "Admin",                         desc: "Change settings, users and all data", risk: "High" },
+  ],
+  GitHub: [
+    { id: "gh-read1",  label: "Read one repository",           desc: "See code in a single repository", risk: "Medium" },
+    { id: "gh-write",  label: "Write to selected repositories", desc: "Push code, create tags and releases in the repositories you pick", risk: "Medium" },
+    { id: "gh-admin",  label: "Organization admin",            desc: "Everything, including deleting repositories and changing members", risk: "High" },
+  ],
+  Slack: [
+    { id: "sl-post",   label: "Post to one channel",           desc: "Send messages to a single channel you choose", risk: "Low" },
+    { id: "sl-read",   label: "Read messages in channels",     desc: "Read conversations, which may contain sensitive information", risk: "Medium" },
+    { id: "sl-admin",  label: "Workspace admin",               desc: "Manage users, channels and settings", risk: "High" },
+  ],
+  Salesforce: [
+    { id: "sf-reports",label: "Read sales reports",            desc: "Totals and pipeline numbers, no contact details", risk: "Low" },
+    { id: "sf-edit",   label: "Edit Accounts and Contracts",   desc: "Change customer and billing records", risk: "Medium" },
+    { id: "sf-export", label: "Export customer data",          desc: "Download contacts and account details", risk: "High" },
+  ],
+};
+const CUSTOM = { id: "custom", label: "Choose my own permissions", desc: "Always at least Medium risk, because it isn't a reviewed option", risk: "Medium" };
+
+const KEYS = {
+  K01: { tool: "Slack", name: "deploy-bot", can: "Post messages to #deploys", purpose: "Posts deploy alerts to #deploys", owner: "Aditya Rao", ownerActive: true, last: "yesterday", match: ["sl-post"] },
+  K26: { tool: "Slack", name: "alerts-webhook", can: "Post to #alerts", purpose: "Datadog alerts to #alerts", owner: "No named owner", ownerActive: false, last: "today", match: ["sl-post"] },
+  K04: { tool: "GitHub", name: "release-automation", can: "Full repo access, organization admin, delete repositories", purpose: "Tags releases in payments-api", owner: "Vikram Nair", ownerActive: true, last: "2 days ago", match: ["gh-write", "gh-admin"], flag: "Has far more access than it needs" },
+  K07: { tool: "Zendesk", name: "support-metrics", can: "Read full tickets", purpose: "Weekly support dashboard", owner: "Ananya Iyer", ownerActive: true, last: "3 days ago", match: ["zd-counts", "zd-read"], flag: "Reads full tickets, more than a counts dashboard needs" },
+  K23: { tool: "Stripe", name: "stripe-full-legacy", can: "Full access, including refunds", last: "Nov 28, 2026", match: [] },
+  K05: { tool: "Salesforce", name: "billing-sync", can: "Edit Accounts and Contracts", purpose: "Updates account status when invoices are paid", owner: "Rajesh Pillai (left Dec 19)", ownerActive: false, last: "yesterday, now broken", match: ["sf-edit"], flag: "Stopped working: its creator left and the account was disabled" },
+};
+
+const ADMIN_KEYS = { Zendesk: "karan", GitHub: "vikram", Slack: "divya", Salesforce: "neha" };
+const ADMINS = Object.fromEntries(Object.entries(ADMIN_KEYS).map(([t, k]) => [t, PEOPLE[k].name]));
+const BACKUP_ADMINS = { Zendesk: "Divya Menon", GitHub: "Sneha Kulkarni", Slack: "Sneha Kulkarni", Salesforce: "Sneha Kulkarni" };
+
+const SCEN = {
+  R1: { label: "1 · Routine", requester: "ananya", decider: null,
+        prefill: { tool: "Zendesk", opt: "", why: "Team dashboard of ticket volume by week", cat: "Dashboard", runs: "Looker. If it's off, the support dashboard goes blank.", backup: "Karan Malhotra", days: "180", simFor: "zd-counts", simWhy: "K07 reads full tickets. I only need the counts." } },
+  R2: { label: "2 · Broad access", requester: "arjun", decider: "vikram",
+        prefill: { tool: "GitHub", opt: "gh-admin", why: "Automate releases across our repositories", cat: "Automation", runs: "Release script in CI. If it's off, releases go back to manual.", backup: "Aditya Rao", days: "90", repos: "payments-api, web-app" } },
+  R3: { label: "3 · Duplicate", requester: "kavya", decider: "aditya",
+        prefill: { tool: "Slack", opt: "sl-post", why: "Deploy alerts for the payments service", cat: "Alerts", runs: "GitHub Actions. If it's off, we miss deploy alerts.", backup: "Rohan Verma", days: "90", channel: "#deploys" } },
+  R4: { label: "4 · Urgent", requester: "rohan", decider: "neha",
+        prefill: { tool: "Salesforce", opt: "sf-edit", why: "Restore the billing sync. Invoices aren't updating", cat: "Sync", runs: "Billing service in production. If it's off, invoicing stops.", backup: "Isha Bansal", days: "90", emergency: true, incident: "INC-2291" } },
+  R5: { label: "5 · Turning off", requester: "ananya", decider: "meera", prefill: {} },
+};
+
+// Scenario 5 is set on June 1, 2027, when Ananya's monthly list arrives
+const OWNED = [
+  { id: "K33", name: "ticket-counts", can: "Read ticket counts and stats", risk: "Low", ends: "Jun 20, 2027", used: "today", stops: "The support dashboard goes blank", renew: "tap", next: "Dec 17, 2027", why: "First renewal: one tap" },
+  { id: "K34", name: "csat-export", can: "Read full tickets", risk: "Medium", ends: "Jun 15, 2027", used: "3 days ago", stops: "The monthly satisfaction report", renew: "ask", next: "Sep 13, 2027", why: "Second renewal: needs a fresh approval" },
+  { id: "K07", name: "support-metrics", can: "Read full tickets", risk: "Medium", ends: "No end date (old key)", used: "Dec 22, 2026", stops: "Nothing known: K33 replaced it", renew: null, why: "Old key, replaced by K33" },
+];
+const HANDOVER = { id: "K35", name: "refund-tagger", can: "Change ticket tags", from: "Ritu Shah" };
+
+const DAYS = { Low: ["30", "90", "180"], Medium: ["30", "90"], High: ["30", "60", "90"] };
+
+/* ---------- State ---------- */
+let S;
+function fresh(id) {
+  const sc = SCEN[id];
+  return { scen: id, view: "requester", modal: false, step: 1,
+    form: Object.assign({ tool: "", opt: "", why: "", cat: "", runs: "", notSure: false, critical: false, backup: "", days: "", emergency: false, incident: "", channel: "", repos: "", simChoice: "", simWhy: "" }, {}),
+    prefill: sc.prefill, req: [], kind: null, owned: {}, leak: false, off: false, status: "idle", decision: null, lessOpen: false, denyOpen: false };
+}
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const opt = () => [...(CATALOG[S.form.tool] || []), CUSTOM].find(o => o.id === S.form.opt);
+const riskOf = () => S.form.emergency ? "Emergency" : (opt() ? opt().risk : null);
+const me = () => PEOPLE[SCEN[S.scen].requester];
+const first = (n) => n.split(" ")[0];
+const life = () => S.scen === "R5";
+// Who decides follows what was actually asked for, not the scenario. null = automatic.
+const deciderKey = () => S.kind === "low" ? null : S.kind === "join" ? "aditya" : S.kind ? ADMIN_KEYS[S.form.tool] : SCEN[S.scen].decider;
+const decider = () => PEOPLE[deciderKey()];
+const accessRisk = () => opt().risk;
+const askedNoEnd = () => S.scen === "R2" && S.form.opt === "gh-admin";
+// Emergency keys skip review, so no High-risk access; custom permissions are unreviewed, so they could be High.
+const blockedInEmergency = (o) => o.risk === "High" || o.id === "custom";
+const finalDays = () => S.kind === "emergency" ? DAYS[accessRisk()].slice(-1)[0] : S.form.days;
+// Pre-filled reason for not reusing a similar key, where the scenario has one
+const simDefault = (id) => S.prefill.simFor === id ? { simChoice: "different", simWhy: S.prefill.simWhy } : { simChoice: "", simWhy: "" };
+const repoList = () => S.form.repos.split(",").map(x => x.trim()).filter(Boolean);
+const scope = () => S.form.tool === "GitHub" ? ` · ${repoList().join(", ")}` : S.form.opt === "sl-post" && S.form.channel ? ` · ${S.form.channel}` : "";
+const canNext = () => { const f = S.form;
+  if (S.step === 1) return !!(f.tool && f.opt && (S.scen !== "R1" || f.opt === "zd-counts") && (!f.emergency || f.incident.trim()) && (f.tool !== "GitHub" || repoList().length) && (f.simChoice !== "different" || !similar().length || f.simWhy.trim()));
+  if (S.step === 2) return !!(f.why.trim() && (f.notSure || f.runs.trim()));
+  return true; };
+// Smaller versions an approver can offer: reviewed options below the one asked for (the catalog runs from least to most access).
+function smaller() {
+  const f = S.form;
+  if (f.opt === "sf-edit") return ["Edit Accounts only", "Read sales reports"];
+  if (f.opt === "gh-admin") return ["Write to selected repositories", "Read one repository"];
+  const list = CATALOG[f.tool], i = list.findIndex(o => o.id === f.opt);
+  const less = (i < 0 ? list.filter(o => o.risk !== "High") : list.slice(0, i)).map(o => o.label).reverse();
+  return less.length ? less : ["Same access, shorter time"];
+}
+const similar = () => Object.entries(KEYS).filter(([, k]) => k.tool === S.form.tool && k.match.includes(S.form.opt));
+
+/* ---------- Prototype chrome ---------- */
+function renderChrome() {
+  $("tabs").innerHTML = Object.entries(SCEN).map(([id, s]) =>
+    `<button class="tab" aria-pressed="${S.scen === id}" data-scen="${id}">${s.label}</button>`).join("");
+  const dec = decider();
+  $("seg").innerHTML =
+    `<button aria-pressed="${S.view === "requester"}" data-view="requester">${life() ? "Owner" : "Requester"}: ${esc(me().name.split(" ")[0])}</button>` +
+    `<button aria-pressed="${S.view === "decider"}" data-view="decider">${life() ? "Security" : "Decider"}: ${dec ? esc(first(dec.name)) : "none (automatic)"}</button>`;
+  $("gtext").innerHTML = guideText();
+  $("gextra").innerHTML = pointerTargets().slice(1).map(t => `<div class="guide gt">${t.note}</div>`).join("");
+}
+// Step 1 answers no longer match the scenario (R1 has its own guidance)
+const offScript = () => S.step === 1 && S.scen !== "R1" && (S.form.opt !== S.prefill.opt || S.form.emergency !== !!S.prefill.emergency || S.form.simChoice === "different");
+function guideText() {
+  const r = me().name.split(" ")[0];
+  if (life()) {
+    if (S.view === "decider") return S.leak
+      ? `<b>Off in minutes, even with facts missing.</b> The last leak took 3 days, mostly spent finding out what the key could do and who could turn it off. The record answers those two for every key, old ones included.`
+      : `<b>The hard case: a leaked old key with no owner and no known purpose.</b> Meera still sees what it can do and who can turn it off, and the rule is clear: a leaked key goes off first. Click <b>Turn off now</b>.`;
+    const left = [...OWNED.map(k => k.id), HANDOVER.id].filter(id => !S.owned[id]).length;
+    if (!left) return `<b>All done for this month.</b> No key is left without an owner or a decision. Now switch to <b>Security: Meera</b> to see a leak.`;
+    return `<b>Six months later.</b> ${r} gets one list a month, not a reminder per key. Decide on each one: <b>${left} left</b>.<br>
+      • <b>K33</b> renews in one tap.<br>• <b>K34</b> needs a fresh approval.<br>• <b>K07</b> is no longer needed.<br>• <b>K35</b> lost its owner.`;
+  }
+  if (S.view === "decider") {
+    const d = decider() && first(decider().name);
+    if (!d) return `<b>No decider:</b> low-risk options are approved automatically. Security sees them in a weekly digest, shown here.`;
+    if (S.status === "idle") return `<b>Nothing to decide yet.</b> Switch to <b>Requester</b> and submit the request first.`;
+    if (S.decision) return `<b>Decision made.</b> Switch back to <b>Requester: ${r}</b> to see what they were told.`;
+    if (S.kind === "join") return `<b>${d} owns key K01.</b> Nothing to approve: joining is low risk. ${d} is told, and can remove ${r} with a reason.`;
+    if (S.kind === "emergency") return `<b>${d} reviews the follow-up.</b> ${r} already has an emergency key. Approving this one makes ${r} the owner and ends the emergency key.`;
+    return `<b>${d} decides.</b> Approve, decline, or try <b>Approve with less</b>, which offers a smaller version.`;
+  }
+  if (S.modal) {
+    const tip = { R1: "Low risk: it will be approved automatically.", R2: "Admin rights are High risk, so a person must decide.", R3: "Scroll down to <b>Similar keys</b>: K01 already does this job. Use it instead: that's instant.", R4: "<b>Production is broken</b> is ticked, so an incident link is required." }[S.scen];
+    if (S.scen === "R1" && S.step === 1 && S.form.opt !== "zd-counts") {
+      const pick = `Pick <b>Read ticket counts and stats</b>: it's <b>Low risk</b>, so it will be approved automatically.`;
+      if (S.form.tool !== "Zendesk") return `<b>This scenario is about Zendesk.</b> Click <b>Zendesk</b>, then ${pick.replace("Pick", "pick")}`;
+      if (!S.form.opt) return `<b>${r} is filling in the form</b> (step 1 of 4). ${pick}`;
+      return `<b>Not quite.</b> That option is <b>${esc(opt().risk)} risk</b>, so someone would have to approve it. ${r} only needs ticket counts. ${pick}`;
+    }
+    if (offScript()) return canNext() ? `<b>You changed the request.</b> That works too: whoever should decide it will get it. Click <b>Next</b>.`
+      : !S.form.opt ? `<b>Pick what the key should do.</b>${S.form.emergency ? " Emergency keys skip review, so high-risk options are greyed out." : ""}`
+      : `<b>One answer is missing.</b> Fill in the empty box to continue.`;
+    if (S.step === 2) return `<b>Step 2 of 4: why ${r} needs it.</b> Pre-filled; just read it.<br>
+      • <b>Why</b> and <b>what kind of use</b> tell the admin what the key is for.<br>
+      • <b>Where it runs / what breaks</b> is the key part: if this key is ever turned off, IT knows exactly what stops working.`;
+    if (S.step === 3) return `<b>Step 3 of 4: who owns it.</b><br>
+      • <b>Owner:</b> ${r} is responsible for the key.<br>
+      • <b>Backup owner:</b> takes over if ${r} leaves, so the key doesn't break or get orphaned (that's what happened to K05).`;
+    if (S.step === 4) return `<b>Step 4 of 4: check and send.</b> Everything ${r} entered, on one screen.<br>
+      • The <b>risk</b> badge decides who has to approve it.<br>
+      • <b>What happens next</b> says it upfront${riskOf() === "Low" ? `: Low risk is approved automatically, so there's no one to wait for` : `: who decides, and by when`}.`;
+    return `<b>${r} is filling in the form</b> (step ${S.step} of 4). ${S.step === 1 ? tip + " " : ""}${S.scen === "R1" && S.step === 1 ? "Now click <b>Next</b>. " : ""}Other answers are pre-filled; change anything you like.`;
+  }
+  if (S.status === "idle") return `<b>Scenario ${S.scen}:</b> ${r} needs a key. Click <b>Request a key</b> (or the /key box below).`;
+  if (S.status === "waiting") return `<b>Sent.</b> ${r} can see who has the request and when it's due. Switch to <b>Decider</b> to act on it.`;
+  if (S.status === "joined") return `<b>Done, with no new key and no wait.</b> Reusing a key has to be at least as fast as making a duplicate. Switch to <b>Decider: Aditya</b> to see what the owner is told.`;
+  if (S.status === "emergency") return `<b>Emergency key issued in under a minute.</b> The follow-up request is waiting with ${first(decider().name)}, the ${S.form.tool} admin. Switch to <b>Decider</b>.`;
+  return `<b>Done.</b> Try another scenario above. <b>5 · Turning off</b> shows what happens to a key later.`;
+}
+
+/* ---------- Slack frame ---------- */
+function avatar(p) { return `<div class="avatar" style="background:${p.color}" aria-hidden="true">${esc(p.name.split(" ").map(w => w[0]).join(""))}</div>`; }
+function botMsg(html, time) { return `<div class="msg"><div class="avatar" style="background:var(--brand)" aria-hidden="true">🔑</div><div><div class="who">Key Requests <small>app · ${time || "now"}</small></div>${html}</div></div>`; }
+function userMsg(p, html, time) { return `<div class="msg">${avatar(p)}<div><div class="who">${esc(p.name)} <small>${time || "now"}</small></div>${html}</div></div>`; }
+
+function renderFrame() {
+  const viewer = S.view === "requester" ? me() : (decider() || PEOPLE.meera);
+  $("side").innerHTML = `<div class="ws">Kestrel<small>Signed in as ${esc(viewer.name)}</small></div>
+    <h4>Channels</h4><div class="item"># general</div><div class="item"># deploys</div><div class="item"># billing-incidents</div>
+    <h4>Apps</h4><div class="item active">🔑 Key Requests</div>
+    <h4>Direct messages</h4><div class="item">${esc(PEOPLE.meera.name)}</div><div class="item">${esc(PEOPLE.aditya.name)}</div>`;
+  $("chanhead").innerHTML = `<div class="bot" aria-hidden="true">🔑</div>Key Requests <small>· ask for, approve and track keys</small>`;
+  if (life()) renderLife(); else if (S.view === "requester") renderRequester(); else renderDecider();
+}
+
+function renderRequester() {
+  const home = botMsg(`<div class="card"><h5>Need a key for a tool?</h5>
+      Ask here. Low-risk keys work in about 2 minutes; anything else is decided within 1 working day.
+      <div class="btns"><button class="btn primary" data-act="open">Request a key</button><button class="btn" data-act="mykeys">My keys</button></div></div>`, "9:00 AM");
+  $("feed").innerHTML = home + S.req.join("");
+  $("feed").querySelectorAll('[data-act="leak"], [data-act="transfer"], [data-act="collect"]').forEach(b => { b.disabled = S.off || (S.moved && b.dataset.act === "transfer"); });
+  $("composer").innerHTML = S.status === "idle"
+    ? `<button class="box" style="width:100%;background:#fff;cursor:pointer" data-act="open"><span>Message Key Requests, or type <b>/key</b></span><span class="pill">/key</span></button>`
+    : `<div class="box"><span>Message Key Requests</span></div>`;
+  $("feed").scrollTop = $("feed").scrollHeight;
+}
+
+/* ---------- Scenario 5: renew, hand over, turn off, leak ---------- */
+function renderLife() {
+  $("composer").innerHTML = `<div class="box"><span>Message Key Requests</span></div>`;
+  const y = $("feed").scrollTop;
+  $("feed").innerHTML = S.view === "decider" ? leakCard() : ownerList();
+  $("feed").scrollTop = y;
+}
+const lifeBtn = (id, does, text, cls = "") => `<button class="btn ${cls}" data-act="life" data-key="${id}" data-does="${does}">${text}</button>`;
+function ownerList() {
+  const result = (k) => ({
+    renew: `✓ Renewed until ${k.next}. The next renewal needs a fresh approval.`,
+    ask: `📨 Sent to ${ADMINS.Zendesk} (Zendesk admin), due tomorrow. The key keeps working until its end date.`,
+    end: `✓ It will pause on ${k.ends} and be deleted 14 days later. You can undo this until then.`,
+    off: `✓ Paused now, and deleted in 14 days. If something breaks, you can switch it back on.`,
+  })[S.owned[k.id]];
+  const row = (k) => `<div class="card ${S.owned[k.id] ? "good" : "warn"}" data-row="${k.id}">
+      <h5>${k.id} · ${esc(k.name)} <span class="risk ${k.risk}">${k.risk} risk</span></h5>
+      <dl class="kv"><dt>Can do</dt><dd>${esc(k.can)}</dd><dt>Ends</dt><dd>${esc(k.ends)}</dd>
+      <dt>Last used</dt><dd>${esc(k.used)}</dd><dt>If it's turned off</dt><dd>${esc(k.stops)}</dd></dl>
+      ${S.owned[k.id] ? `<div class="note" style="color:var(--low);font-weight:600">${esc(result(k))}</div><div class="btns">${lifeBtn(k.id, "", "Undo")}</div>` : `<div class="note">${esc(k.why)}</div><div class="btns">
+        ${k.renew === "tap" ? lifeBtn(k.id, "renew", "Renew 180 days", "primary") + lifeBtn(k.id, "end", "Let it end")
+        : k.renew === "ask" ? lifeBtn(k.id, "ask", "Ask to renew 90 days", "primary") + lifeBtn(k.id, "end", "Let it end")
+        : lifeBtn(k.id, "off", "Turn it off", "primary")}</div>`}</div>`;
+  const h = HANDOVER, got = S.owned[h.id];
+  return botMsg(`<div>Your keys for June. Ending soon or needing a decision:</div>${OWNED.map(row).join("")}`, "Jun 1, 2027")
+    + botMsg(`<div class="card ${got ? "good" : "warn"}" data-row="${h.id}"><h5>${h.from} left Kestrel. You're now the owner of ${h.id} · ${h.name}</h5>
+      You were the backup owner, and IT moved this key off Ritu's account before closing it, so nothing broke.
+      <dl class="kv" style="margin-top:6px"><dt>Can do</dt><dd>${h.can}</dd><dt>If it's turned off</dt><dd>Refund tickets stop reaching Finance</dd>
+      <dt>Critical</dt><dd>Yes, confirmed by ${ADMINS.Zendesk}. Never paused automatically</dd></dl>
+      ${got ? `<div class="note" style="color:var(--low);font-weight:600">✓ You own it. ${esc(got)} was asked to be the new backup.</div><div class="btns">${lifeBtn(h.id, "", "Undo")}</div>`
+      : `<label class="f" for="newBackup">Who should be the new backup?</label><select id="newBackup"><option>Karan Malhotra</option><option>Divya Menon</option></select>
+      <div class="btns">${lifeBtn(h.id, "own", "Save backup", "primary")}</div>
+      <div class="note">Not yours to keep? Use Transfer ownership on the key's record. If nobody takes it, your manager decides.</div>`}</div>`, "Jun 1, 2027");
+}
+function leakCard() {
+  const k = KEYS.K23;
+  return botMsg(`<div class="card bad"><h5>🚨 Leak reported: K23 · ${esc(k.name)}</h5>
+      An engineer found it in a public code repository and pressed “Report leak”.
+      <dl class="kv" style="margin-top:6px"><dt>Tool · what it can do</dt><dd>${esc(k.tool)} · ${esc(k.can)} <span class="risk High">High risk</span></dd>
+      <dt>Who can turn it off</dt><dd>You, or Isha Bansal (Stripe admin), who answers for ${esc(k.tool)} keys with no owner</dd>
+      <dt>Owner</dt><dd>None. Made by Rajesh Pillai, who left on Dec 19</dd>
+      <dt>What it's for</dt><dd><b>Not known</b></dd>
+      <dt>What stops</dt><dd><b>Not known.</b> Last used ${esc(k.last)}, so something may still need it</dd></dl>
+      ${S.leak ? "" : `<div class="note"><b>Rule:</b> a leaked key is turned off first, even if we don't know what stops. Anyone holding this key can send refunds; whatever breaks can be replaced.</div>
+      <div class="btns"><button class="btn primary" style="background:var(--high);border-color:var(--high)" data-act="leakoff">Turn off now</button></div>`}</div>`, "Jan 12, 10:02 AM")
+    + (S.leak ? botMsg(`<div class="card good"><h5>✅ K23 is off</h5>
+      <dl class="kv"><dt>Reported to off</dt><dd><b>4 minutes</b> in this example. The last leak took 3 days</dd>
+      <dt>Told</dt><dd>Isha Bansal, plus the Billing and Finance channels: “If something stopped, reply here”</dd>
+      <dt>If something breaks</dt><dd>That team asks for a new key with only the access it needs. It gets an owner this time</dd>
+      <dt>Still to do</dt><dd>Security checks what the key was used for while it was public</dd></dl></div>`, "Jan 12, 10:06 AM") : "");
+}
+
+/* ---------- Request modal ---------- */
+function openModal() {
+  const p = S.prefill;
+  S.form = Object.assign(S.form, { tool: p.tool, opt: p.opt, why: p.why, cat: p.cat, runs: p.runs, backup: p.backup, days: p.days, emergency: !!p.emergency, incident: p.incident || "", channel: p.channel || "", repos: p.repos || "", ...simDefault(p.opt) });
+  S.modal = true; S.step = 1; render();
+  setTimeout(() => { const f = document.querySelector(".modal button, .modal input"); f && f.focus(); }, 0);
+}
+
+function renderModal() {
+  document.querySelector(".app").inert = S.modal;
+  if (!S.modal) { $("modal").innerHTML = ""; return; }
+  const f = S.form, o = opt(), r = riskOf();
+  let body = "";
+  if (S.step === 1) {
+    body = `
+      <div class="emerg">
+        <label class="check"><input type="checkbox" id="emergency" ${f.emergency ? "checked" : ""}> <span><b>Production is broken</b> and I need a key now</span></label>
+        ${f.emergency ? `<label class="f" for="incident">Incident link or ticket <small>(or name a teammate who confirms)</small></label>
+          <input type="text" id="incident" value="${esc(f.incident)}" placeholder="e.g. INC-2291">
+          <div class="note">An emergency key never gives high-risk access and lasts until its follow-up request is decided (3 working days at most). Security and your manager are told.</div>` : ""}
+      </div>
+      <label class="f">Which tool?</label>
+      <div class="tools" role="radiogroup" aria-label="Tool">${Object.keys(CATALOG).map(t =>
+        `<button class="opt" role="radio" aria-checked="${f.tool === t}" data-tool="${t}"><span class="t">${t}</span></button>`).join("")}</div>
+      ${f.tool ? `<label class="f">What should it do? <small>Plain-language options, each reviewed by the ${esc(f.tool)} admin</small></label>
+      <div class="opts" role="radiogroup" aria-label="Access">${[...CATALOG[f.tool], CUSTOM].map(x =>
+        `<button class="opt" role="radio" aria-checked="${f.opt === x.id}" data-opt="${x.id}" ${f.emergency && blockedInEmergency(x) ? "disabled" : ""}>
+          <span><span class="t">${esc(x.label)}</span> <span class="risk ${x.risk}">${x.risk} risk</span><br><span class="d">${f.emergency && blockedInEmergency(x) ? "Not available as an emergency key" : esc(x.desc)}</span></span></button>`).join("")}</div>
+      ${f.emergency ? `<div class="note">Need high-risk access to fix an outage? Call Security. That's handled as an incident, outside this form.</div>` : ""}` : ""}
+      ${f.opt === "sl-post" ? `<label class="f" for="channel">Which channel?</label><input type="text" id="channel" value="${esc(f.channel)}" placeholder="#channel">` : ""}
+      ${f.tool === "GitHub" && f.opt ? `<label class="f" for="repos">Which repositories will it work on?</label><input type="text" id="repos" value="${esc(f.repos)}" placeholder="e.g. payments-api, web-app">` : ""}
+      ${f.opt ? similarBlock() : ""}`;
+  }
+  if (S.step === 2) {
+    body = `
+      <label class="f" for="why">Why do you need it? <small>One line</small></label>
+      <input type="text" id="why" value="${esc(f.why)}">
+      <label class="f" for="cat">What kind of use?</label>
+      <select id="cat">${["Dashboard", "Alerts", "Sync", "Automation", "Testing", "Other"].map(c => `<option ${f.cat === c ? "selected" : ""}>${c}</option>`).join("")}</select>
+      <label class="f" for="runs">Where will it run, and what breaks if it's turned off? <small>e.g. "Looker. The support dashboard goes blank."</small></label>
+      <textarea id="runs" ${f.notSure ? "disabled" : ""}>${esc(f.notSure ? "" : f.runs)}</textarea>
+      <label class="check"><input type="checkbox" id="notSure" ${f.notSure ? "checked" : ""}> <span>I'm not sure yet. <span class="hint">The key still works, but you'll need to answer within 7 days or it's paused.</span></span></label>
+      <label class="check"><input type="checkbox" id="critical" ${f.critical ? "checked" : ""}> <span>Something important depends on it. <span class="hint">The ${esc(f.tool)} admin confirms this; critical keys are never paused automatically.</span></span></label>`;
+  }
+  if (S.step === 3) {
+    const opts = f.emergency ? ["Until follow-up is decided"] : DAYS[r] || DAYS.Medium;
+    if (!opts.includes(f.days)) f.days = opts[opts.length - 1];
+    body = `
+      <div class="row2">
+        <div><label class="f">Owner</label><input type="text" value="${esc(me().name)} (you)" disabled></div>
+        <div><label class="f" for="backup">Backup owner <small>Asked to accept</small></label>
+          <select id="backup">${[f.backup, "Karan Malhotra", "Aditya Rao", "Rohan Verma", "Isha Bansal", "Divya Menon"].filter((v, i, a) => v && a.indexOf(v) === i).map(n => `<option ${f.backup === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+      </div>
+      <div class="note">If your backup hasn't accepted within 2 working days, your manager is asked to name one. Your key keeps working.</div>
+      <label class="f" for="days">How long? <small>${f.emergency ? "Emergency keys end when the follow-up is decided" : `Longest for ${r} risk: ${opts[opts.length - 1]} days`}</small></label>
+      <select id="days">${opts.map(d => `<option value="${d}" ${f.days === d ? "selected" : ""}>${d}${/^\d+$/.test(d) ? " days" : ""}</option>`).join("")}</select>
+      ${askedNoEnd() ? `<div class="note">You asked for no end date. That isn't available for High risk, so the longest, 90 days, is selected.</div>` : ""}`;
+  }
+  if (S.step === 4) {
+    body = `<p style="margin-top:0">Check your request:</p>
+      <dl class="kv">
+        <dt>Tool</dt><dd>${esc(f.tool)}</dd>
+        <dt>Access</dt><dd>${esc(o.label + scope())} <span class="risk ${r}">${r === "Emergency" ? "Emergency" : r + " risk"}</span></dd>
+        <dt>Why</dt><dd>${esc(f.why)} <span class="pill">${esc(f.cat)}</span></dd>
+        <dt>Runs on / depends on it</dt><dd>${f.notSure ? "<i>Not sure yet: answer within 7 days</i>" : esc(f.runs)}</dd>
+        ${whyNew()}
+        <dt>Owner · backup</dt><dd>${esc(me().name)} · ${esc(f.backup)}</dd>
+        <dt>How long</dt><dd>${esc(f.days)}${/^\d+$/.test(f.days) ? " days" : ""}${f.critical ? " · marked critical" : ""}</dd>
+        <dt>What happens next</dt><dd>${nextText()}</dd>
+      </dl>`;
+  }
+  $("modal").innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+      <div class="mhead"><h2 id="mtitle">${f.emergency ? "Emergency key" : "Request a key"}</h2><span class="steps">Step ${S.step} of 4</span></div>
+      <div class="mbody">${body}</div>
+      <div class="mfoot"><button class="btn" data-act="${S.step === 1 ? "close" : "back"}">${S.step === 1 ? "Cancel" : "Back"}</button>
+        <button class="btn primary" data-act="${S.step === 4 ? "submit" : "next"}" ${canNext() ? "" : "disabled"}>${S.step === 4 ? (f.emergency ? "Get emergency key" : "Submit request") : "Next"}</button></div>
+    </div></div>`;
+}
+
+const whyNew = () => S.form.simChoice === "different" && similar().length ? `<dt>Why not a similar key</dt><dd>${esc(S.form.simWhy)}</dd>` : "";
+function similarBlock() {
+  const list = similar();
+  if (!list.length) return `<div class="note">✓ No similar key found for this tool and access.</div>`;
+  return `<div class="similar"><h6>Similar keys already exist</h6>
+    <div class="hint">Using an existing connection avoids a duplicate key. You're added to the connection; nobody shares the key itself.</div>
+    ${list.map(([id, k]) => `<div class="simkey"><b>${id} · ${esc(k.name)}</b>. ${esc(k.can)}<br>
+      <span class="hint">Purpose: ${esc(k.purpose)} · Owner: ${esc(k.owner)} · Last used ${esc(k.last)}</span>
+      ${k.flag ? `<br><span class="hint" style="color:var(--high)">⚠ ${esc(k.flag)}</span>` : ""}
+      ${k.ownerActive && id === "K01" ? `<div class="btns"><button class="btn blue" data-act="join" data-key="${id}">Use ${esc(k.name)} instead (instant)</button></div>` : ""}
+    </div>`).join("")}
+    <label class="check" style="margin-top:10px"><input type="checkbox" id="different" ${S.form.simChoice === "different" ? "checked" : ""}> <span>None of these fit; I'll explain why. <span class="hint">Saved with your request.</span></span></label>
+    ${S.form.simChoice === "different" ? `<label class="f" for="simWhy">Why doesn't it fit?</label><input type="text" id="simWhy" value="${esc(S.form.simWhy)}" placeholder="e.g. It has more access than I need">` : ""}
+  </div>`;
+}
+
+function nextText() {
+  const r = riskOf(), t = S.form.tool;
+  if (r === "Emergency") return `Key now, without high-risk access. Security and your manager are told. The follow-up goes to ${ADMINS[t]} (${t} admin) at the front of the queue.`;
+  if (r === "Low") return "Approved automatically. Your key is ready in about 2 minutes.";
+  if (r === "Medium") return `${ADMINS[t]} (${t} admin) decides within 1 working day. Backup: ${BACKUP_ADMINS[t]}.`;
+  return `${ADMINS[t]} (${t} admin) and Meera Joshi (Security) decide together, within 1 working day in total.`;
+}
+
+/* ---------- Submit and messages ---------- */
+function submit() {
+  const f = S.form, r = riskOf(), o = opt(), m = me();
+  S.modal = false;
+  S.req.push(userMsg(m, `<div class="hint">/key · ${esc(f.tool)} · ${esc(o.label)}</div>`, "2:58 PM"));
+  S.kind = r === "Low" ? "low" : r === "Emergency" ? "emergency" : "review";
+  if (r === "Low") {
+    S.status = "done";
+    S.req.push(botMsg(`<div class="card good"><h5>✅ Approved automatically</h5>
+      <b>${esc(o.label)}</b> in ${esc(f.tool)} is Low risk, so no one needed to approve it.
+      ${keyRecord("New key", f, o, f.days + " days")}
+      <div class="btns"><button class="btn primary" data-act="collect">Collect key (secure, one time)</button></div>
+      <div class="note">Security will see this key in its weekly digest. You'll get one monthly list of the keys you own before any end date.</div></div>`, "2:59 PM"));
+  } else if (r === "Emergency") {
+    S.status = "emergency";
+    S.req.push(botMsg(`<div class="card bad"><h5>🚨 Emergency key ready</h5>
+      <dl class="kv"><dt>Access</dt><dd>${esc(o.label)} · <b>no high-risk access</b></dd>
+      <dt>Incident</dt><dd>${esc(f.incident)}</dd>
+      <dt>Lasts until</dt><dd>Your follow-up request is decided (3 working days at most)</dd>
+      <dt>Told</dt><dd>Meera Joshi (Security) and your manager</dd></dl>
+      <div class="btns"><button class="btn primary" data-act="collect">Collect key (secure, one time)</button></div></div>
+      <div class="card warn"><h5>Follow-up request sent, at the front of the queue</h5>
+      Same details as your emergency request. <b>${esc(ADMINS[f.tool])}</b> (${esc(f.tool)} admin) has it. When it's approved, you become the owner and the emergency key is turned off.
+      ${track(["Sent", "With " + first(ADMINS[f.tool]), "Decided"], 1)}
+      ${f.opt === "sf-edit" ? `<div class="note">Note: ${esc(KEYS.K05.name)} (K05) used to do this job. Its creator left and the account was disabled, which is why it broke.</div>` : ""}</div>`, "2:59 PM"));
+  } else {
+    S.status = "waiting";
+    const deciders = r === "High" ? `${ADMINS[f.tool]} (${f.tool} admin) and Meera Joshi (Security)` : `${ADMINS[f.tool]} (${f.tool} admin)`;
+    S.req.push(botMsg(`<div class="card warn"><h5>📨 Request sent</h5>
+      <dl class="kv"><dt>Who has it</dt><dd>${esc(deciders)}</dd>
+      <dt>Due</dt><dd>Tomorrow, 3:00 PM (1 working day)</dd>
+      <dt>If they're busy</dt><dd>At 11:00 AM it also goes to ${esc(BACKUP_ADMINS[f.tool])}. If it's still open at 3:00 PM, the IT lead must decide it</dd>
+      <dt>Risk</dt><dd><span class="risk ${r}">${r}</span> ${esc(o.label)}</dd></dl>
+      ${track(["Sent", "With " + first(ADMINS[f.tool]) + (r === "High" ? " and Meera" : ""), "Decided"], 1)}</div>`, "2:59 PM"));
+  }
+  render();
+}
+
+function join(id) {
+  const k = KEYS[id];
+  S.modal = false; S.kind = "join"; S.status = "joined";
+  S.req.push(userMsg(me(), `<div class="hint">/key · Slack · Post to one channel · ${esc(S.form.channel)}</div>`, "2:58 PM"));
+  S.req.push(botMsg(`<div class="card good"><h5>✅ You're added to ${esc(k.name)} (${id})</h5>
+    Your deploy alerts can go out through the existing connection now. <b>No new key was created.</b>
+    <div class="note">It's low risk, so there's nothing to wait for. ${esc(k.owner)} owns ${id}, has been told, and can remove you with a reason. You'll be told if the key changes or ends.</div></div>`, "2:59 PM"));
+  render();
+}
+
+function keyRecord(title, f, o, dur) {
+  return `<div class="card" style="border-left-color:#999"><h5>🔑 ${title}: key record</h5><dl class="kv">
+    <dt>Tool · access</dt><dd>${esc(f.tool)} · ${esc(o.label + scope())}</dd>
+    <dt>Purpose</dt><dd>${esc(f.why)}</dd>
+    <dt>Depends on it</dt><dd>${f.notSure ? "<i>Not sure yet: answer within 7 days</i>" : esc(f.runs)}</dd>
+    ${whyNew()}
+    <dt>Owner · backup</dt><dd>${esc(me().name)} · ${esc(f.backup)} (asked to accept)</dd>
+    <dt>Ends</dt><dd>${esc(dur)}</dd></dl>
+    <div class="btns"><button class="btn danger" data-act="leak">Report leak: turn off now</button><button class="btn" data-act="transfer">Transfer ownership</button></div></div>`;
+}
+function track(labels, at) { return `<div class="track" aria-label="Progress">${labels.map((l, i) => `<span class="${i < at ? "done" : i === at ? "now" : ""}">${esc(l)}</span>`).join("")}</div>`; }
+
+/* ---------- Decider ---------- */
+
+function renderDecider() {
+  $("composer").innerHTML = `<div class="box"><span>Message Key Requests</span></div>`;
+  const f = S.form, o = opt();
+  if (!deciderKey()) {
+    $("feed").innerHTML = botMsg(`<div class="card"><h5>Weekly digest for Security: new keys</h5>
+      Low-risk keys are approved automatically. Security sees them here instead of being pinged for each one.
+      <dl class="kv" style="margin-top:8px"><dt>New keys this week</dt><dd>9 (6 automatic, 2 approved by admins, 1 emergency)</dd>
+      <dt>${S.kind ? "Includes" : "Example"}</dt><dd>${S.kind ? `${esc(f.tool)} · ${esc(o.label)} · ${esc(me().name)} · ${esc(f.days)} days` : "Zendesk · Read ticket counts and stats · Ananya Iyer · 180 days"}</dd>
+      <dt>Needs attention</dt><dd>1 critical key overdue for review · 2 keys found outside the process</dd></dl></div>`, "Mon 9:00 AM");
+    return;
+  }
+  if (S.status === "idle") { $("feed").innerHTML = botMsg(`<div class="card">No requests waiting for you.</div>`, "now"); return; }
+  const who = first(me().name);
+  if (S.kind === "join") {
+    $("feed").innerHTML = botMsg(`<div class="card"><h5>${esc(me().name)} now uses your key K01 · deploy-bot</h5>
+      <dl class="kv"><dt>Can do</dt><dd>${esc(o.label)} · ${esc(f.channel || "#deploys")}</dd>
+      <dt>Why</dt><dd>${esc(f.why)}</dd><dt>Change to your key</dt><dd>None. ${esc(who)} is added to the same connection. No new key, no shared secret</dd></dl>
+      ${S.decision ? `<div class="note" style="color:var(--high);font-weight:600">✗ You removed ${esc(who)}</div>` : `<div class="note">For your information. No reply needed.</div><div class="btns"><button class="btn danger" data-act="deny">Remove ${esc(who)}</button></div>`}
+      ${S.denyOpen && !S.decision ? denyBox() : ""}</div>`, "3:00 PM");
+    return;
+  }
+  const isFollow = S.kind === "emergency", r = accessRisk(), sim = similar();
+  $("feed").innerHTML = botMsg(`<div class="card ${r === "High" ? "bad" : "warn"}"><h5>${isFollow ? "Follow-up to an emergency key" : "Key request"} from ${esc(me().name)} <small class="hint">· ${esc(me().role)}</small></h5>
+      <dl class="kv">
+        <dt>Tool · access asked for</dt><dd>${esc(f.tool)} · <b>${esc(o.label)}</b> <span class="risk ${r}">${r} risk</span><br><span class="hint">${esc(o.desc)}</span></dd>
+        ${f.tool === "GitHub" ? `<dt>Will work on</dt><dd>${esc(repoList().join(", "))}</dd>` : ""}
+        <dt>Why</dt><dd>${esc(f.why)} <span class="pill">${esc(f.cat)}</span></dd>
+        <dt>Runs on / depends on it</dt><dd>${f.notSure ? "<i>Not sure yet: owner must answer within 7 days</i>" : esc(f.runs)}</dd>
+        <dt>How long</dt><dd>${esc(finalDays())} days${isFollow ? " (the emergency key ends when you decide)" : askedNoEnd() ? " <span class='hint'>(asked for no end date)</span>" : ""}</dd>
+        <dt>Owner · backup</dt><dd>${esc(me().name)} · ${esc(f.backup)}</dd>
+        ${isFollow ? `<dt>Emergency</dt><dd>${esc(f.incident)} · key issued at 2:59 PM, no high-risk access · Security told</dd>` : ""}
+        ${sim.length ? `<dt>Similar keys</dt><dd>${sim.map(([id, k]) => `${id} · ${esc(k.name)}: ${esc(k.can)}${k.flag ? ` <span style="color:var(--high)">(${esc(k.flag)})</span>` : ""}`).join("<br>")}</dd>` : ""}
+        ${whyNew()}
+        ${f.opt === "gh-admin" ? `<dt>Suggested smaller option</dt><dd><b>Write to selected repositories</b> (${esc(repoList().join(", "))}) for 90 days. Covers the repositories named in the request, with no admin rights</dd>` : ""}
+        <dt>Deadline</dt><dd>${isFollow ? "Front of the queue: today" : "Tomorrow, 3:00 PM"} · backup: ${esc(BACKUP_ADMINS[f.tool])}${r === "High" ? " · Security (Meera) reviews in parallel" : ""}</dd>
+      </dl>
+      ${S.decision ? decidedLine() : `<div class="btns">
+        <button class="btn primary" data-act="approve">Approve</button>
+        <button class="btn blue" data-act="less">Approve with less</button>
+        <button class="btn danger" data-act="deny">Deny</button></div>`}
+      ${S.lessOpen && !S.decision ? lessBox() : ""}${S.denyOpen && !S.decision ? denyBox() : ""}
+      <div class="note">You can't approve your own requests. Silence never counts as a yes: at half time your backup gets this too, and after the deadline the IT lead decides.${r === "High" ? " If you and Security disagree, the smaller access wins." : ""}</div></div>`, "3:00 PM");
+}
+
+function lessBox() {
+  const f = S.form, days = DAYS[accessRisk()].filter(d => +d <= +finalDays()), pick = smaller()[0] === "Same access, shorter time" ? days[0] : days[days.length - 1];
+  const note = f.opt === "gh-admin" ? "Release automation only needs write access to these repositories, not organization admin."
+    : f.opt === "sf-edit" ? "The billing sync only updates account status, so it doesn't need to edit Contracts." : "";
+  return `<div class="less"><b>Approve with less</b>
+    <label class="f" for="lessAccess">Access</label>
+    <select id="lessAccess">${smaller().map(l => `<option>${esc(l)}</option>`).join("")}</select>
+    ${f.tool === "GitHub" ? `<div class="f" style="font-weight:700;margin-top:12px;font-size:14px">Repositories</div>
+    ${repoList().map(n => `<label class="check"><input type="checkbox" class="repo" value="${esc(n)}" checked> ${esc(n)}</label>`).join("")}` : ""}
+    <label class="f" for="lessDays">How long</label>
+    <select id="lessDays">${days.map(d => `<option value="${d}" ${d === pick ? "selected" : ""}>${d} days</option>`).join("")}</select>
+    <label class="f" for="lessNote">Note to ${esc(first(me().name))} (required)</label>
+    <input type="text" id="lessNote" value="${esc(note)}" placeholder="Why less is enough">
+    <div class="btns"><button class="btn blue" data-act="lessConfirm">Approve the smaller version</button><button class="btn" data-act="lessCancel">Cancel</button></div></div>`;
+}
+function denyBox() {
+  return `<div class="less"><label class="f" for="denyReason">Reason (required; the requester sees it)</label>
+    <input type="text" id="denyReason" placeholder="e.g. An existing key already covers this">
+    <div class="btns"><button class="btn danger" data-act="denyConfirm">${S.kind === "join" ? "Remove" : "Deny"}</button><button class="btn" data-act="denyCancel">Cancel</button></div></div>`;
+}
+function decidedLine() {
+  const d = S.decision;
+  const txt = d.type === "less" ? "✓ You approved a smaller version" : d.type === "deny" ? "✗ You denied this request" : "✓ You approved this request";
+  return `<div class="note" style="color:${d.type === "deny" ? "var(--high)" : "var(--low)"};font-weight:600">${txt}${S.kind !== "join" && accessRisk() === "High" && d.type !== "deny" ? " · Meera Joshi (Security) approved the same version (simulated)" : ""}</div>`;
+}
+
+function decide(type, extra) {
+  const f = S.form, o = opt(), d = decider(), follow = S.kind === "emergency";
+  const high = S.kind !== "join" && accessRisk() === "High";
+  S.decision = Object.assign({ type }, extra || {}); S.lessOpen = S.denyOpen = false;
+  S.status = "done";
+  const collect = `<button class="btn primary" data-act="collect">Collect key (secure, one time)</button>`;
+  if (type === "deny") {
+    S.req.push(botMsg(`<div class="card bad"><h5>✗ ${follow ? "Follow-up denied" : S.kind === "join" ? "You were removed from K01" : "Request denied"}</h5>Reason from ${esc(d.name)}: “${esc(extra.reason)}”
+      ${follow ? `<div class="note">Your emergency key has been turned off. If production is still down, call Security.</div>` : ""}
+      <div class="btns"><button class="btn" data-act="reopen">Ask again with changes</button></div></div>`, "3:41 PM"));
+  } else if (type === "less") {
+    S.req.push(botMsg(`<div class="card good"><h5>✅ ${follow ? "Follow-up approved with less access: you're now the owner" : "Approved with less access"}</h5>
+      <dl class="kv"><dt>You asked for</dt><dd><s>${esc(o.label)}, ${askedNoEnd() ? "no end date" : esc(finalDays()) + " days"}</s></dd>
+      <dt>You got</dt><dd><b>${esc(extra.access === "Same access, shorter time" ? o.label : extra.access)}</b>${extra.repos ? " (" + esc(extra.repos) + ")" : ""} · ${esc(extra.days)} days</dd>
+      <dt>Why</dt><dd>“${esc(extra.note)}” (${esc(d.name)})</dd>
+      <dt>Approved by</dt><dd>${esc(d.name)} (${esc(f.tool)} admin)${high ? " and Meera Joshi (Security)" : ""}, within 1 working day</dd></dl>
+      ${follow ? `<div class="note">Your emergency key has been turned off and replaced by this one.</div>` : ""}
+      <div class="btns">${collect}<button class="btn" data-act="notenough">This isn't enough</button></div></div>`, "4:10 PM"));
+  } else {
+    S.req.push(botMsg(`<div class="card good"><h5>✅ ${follow ? "Follow-up approved: you're now the owner" : "Request approved"}</h5>
+      ${follow ? `${esc(first(d.name))} approved your follow-up. Your emergency key has been turned off and replaced by this one, with you as the owner.` : ""}
+      ${keyRecord("New key", f, o, finalDays() + " days")}
+      <div class="btns">${collect}</div></div>`, "3:40 PM"));
+  }
+  render();
+}
+
+/* ---------- Events ---------- */
+document.addEventListener("click", (e) => {
+  if (e.target.closest('[data-act="gopen"]') && $("guide").classList.contains("min") && !e.target.closest(".gx")) { $("guide").classList.remove("min"); return; }
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.scen) { go(t.dataset.scen); return; }
+  if (t.dataset.view) { S.view = t.dataset.view; render(); return; }
+  if (t.dataset.tool) { Object.assign(S.form, { tool: t.dataset.tool, opt: "", simChoice: "", simWhy: "" }); render(); return; }
+  if (t.dataset.opt) { if (S.form.opt !== t.dataset.opt) Object.assign(S.form, { opt: t.dataset.opt }, simDefault(t.dataset.opt)); render(); return; }
+  const a = t.dataset.act; if (!a) return;
+  const f = S.form;
+  ({
+    open: () => { if (S.status !== "idle" && S.status !== "done") return; if (S.status === "done") { const id = S.scen; S = fresh(id); } openModal(); },
+    reopen: () => { const form = S.form, req = S.req.map(m => m.replaceAll('<button class="btn', '<button disabled class="btn')); S = fresh(S.scen); Object.assign(S, { form, req, modal: true }); render(); },
+    gmin: () => $("guide").classList.add("min"),
+    close: () => { S.modal = false; render(); },
+    next: () => { S.step++; render(); },
+    back: () => { S.step--; render(); },
+    submit: submit,
+    join: () => join(t.dataset.key),
+    approve: () => decide("approve"),
+    less: () => { S.lessOpen = true; S.denyOpen = false; render(); },
+    lessCancel: () => { S.lessOpen = false; render(); },
+    lessConfirm: () => {
+      const note = $("lessNote").value.trim(), repos = [...document.querySelectorAll(".repo:checked")].map(c => c.value).join(", ");
+      if (!note) { $("lessNote").focus(); return; }
+      if (S.form.tool === "GitHub" && !repos) { toast("Pick at least one repository."); return; }
+      decide("less", { note, repos, access: $("lessAccess").value, days: $("lessDays").value });
+    },
+    deny: () => { S.denyOpen = true; S.lessOpen = false; render(); },
+    denyCancel: () => { S.denyOpen = false; render(); },
+    denyConfirm: () => { const r = $("denyReason").value.trim(); if (!r) { $("denyReason").focus(); $("denyReason").placeholder = "A reason is required"; return; } decide("deny", { reason: r }); },
+    collect: () => toast("In the real product, this opens a secure one-time page. How the key is delivered is out of scope."),
+    life: () => { S.owned[t.dataset.key] = t.dataset.does === "own" ? $("newBackup").value : t.dataset.does; render(); },
+    leakoff: () => { S.leak = true; render(); },
+    leak: () => { S.off = true; S.req.push(botMsg(`<div class="card bad"><h5>🔒 Key turned off</h5>
+      <dl class="kv"><dt>Told</dt><dd>Meera Joshi (Security) and ${esc(f.backup)} (backup owner)</dd>
+      <dt>What has stopped</dt><dd>${f.notSure ? "Not known: the owner hadn't answered yet" : esc(f.runs)}</dd></dl>
+      <div class="btns"><button class="btn primary" data-act="reopen">Request a replacement</button></div>
+      <div class="note">The replacement request is already filled in with the same answers.</div></div>`)); render(); },
+    transfer: () => { S.moved = true; S.req.push(botMsg(`<div class="card warn"><h5>📨 Asked ${esc(f.backup)} to take over this key</h5>
+      Your backup owner is asked first. You stay responsible until they accept.</div>`)); render(); },
+    mykeys: () => go("R5"),
+    notenough: () => toast(`“This isn't enough” sends one tap back to ${first(decider().name)} with your reason, and keeps the same deadline.`),
+  }[a] || (() => {}))();
+});
+document.addEventListener("input", (e) => {
+  const id = e.target.id, f = S.form;
+  if (["why", "runs", "incident", "channel", "repos", "simWhy"].includes(id)) { f[id] = e.target.value; const nb = document.querySelector('[data-act="next"]'); if (nb) nb.disabled = !canNext(); $("gtext").innerHTML = guideText(); requestAnimationFrame(drawPointers); }
+});
+document.addEventListener("change", (e) => {
+  const id = e.target.id, f = S.form;
+  if (["emergency", "notSure", "critical"].includes(id)) { f[id] = e.target.checked; if (f.emergency && opt() && blockedInEmergency(opt())) Object.assign(f, { opt: "", simChoice: "", simWhy: "" }); render(); }
+  if (id === "different") { f.simChoice = e.target.checked ? "different" : ""; render(); }
+  if (["cat", "backup", "days"].includes(id)) f[id] = e.target.value;
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.modal) { S.modal = false; render(); } });
+$("reset").onclick = () => { S = fresh(S.scen); render(); };
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.setAttribute("role", "status");
+  el.style.cssText = "position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#1d1c1d;color:#fff;padding:10px 16px;border-radius:8px;max-width:560px;font-size:14px;z-index:20;box-shadow:0 4px 14px rgba(0,0,0,.3)";
+  el.textContent = msg; document.body.appendChild(el); setTimeout(() => el.remove(), 4200);
+}
+
+function render() {
+  const active = document.activeElement && document.activeElement.id;
+  const y = document.querySelector(".mbody")?.scrollTop, step = $("modal").dataset.step;
+  renderChrome(); renderFrame(); renderModal();
+  if (y && +step === S.step && document.querySelector(".mbody")) document.querySelector(".mbody").scrollTop = y;
+  $("modal").dataset.step = S.step;
+  if (active && $(active) && $(active).focus) { $(active).focus(); }
+  requestAnimationFrame(drawPointers);
+}
+
+/* ---------- Tutorial pointers ---------- */
+// What the tutorial is talking about right now (CSS selectors, one arrow each)
+function pointerTargets() {
+  const T = (sel, note) => ({ sel, note });
+  const r = me().name.split(" ")[0];
+  if (life()) {
+    if (S.view === "decider") return S.leak ? [] : [T('[data-act="leakoff"]')];
+    const next = [...OWNED.map(k => k.id), HANDOVER.id].find(id => !S.owned[id]);
+    return [T(next ? `[data-row="${next}"] .btn` : '[data-view="decider"]')];
+  }
+  if (S.view === "decider") {
+    if (!deciderKey()) return [T(".feed .card")];
+    if (S.status === "idle" || S.decision) return [T('[data-view="requester"]')];
+    if (S.lessOpen) return [T('[data-act="lessConfirm"]')];
+    if (S.kind === "join") return [T('.feed .card')];
+    return [T(S.kind === "review" && S.form.opt === "gh-admin" ? '[data-act="less"]' : '[data-act="approve"]')];
+  }
+  if (S.modal) {
+    if (S.step === 1) {
+      if (S.scen === "R1" && S.form.tool !== "Zendesk") return [T('[data-tool="Zendesk"]')];
+      if (S.scen === "R1" && S.form.opt !== "zd-counts") return [T('[data-opt="zd-counts"]')];
+      if (offScript()) return [T(canNext() ? '[data-act="next"]' : !S.form.opt ? ".opts" : S.form.emergency && !S.form.incident.trim() ? "#incident" : S.form.tool === "GitHub" && !repoList().length ? "#repos" : "#simWhy")];
+      if (S.scen === "R2") return [T('[data-opt="gh-admin"] .risk'), T('[data-act="next"]', "Leave it as is to see what happens, then click <b>Next</b>.")];
+      if (S.scen === "R3") return [T('[data-act="join"]')];
+      if (S.scen === "R4") return [T("#incident"), T('[data-act="next"]', "With the incident filled in, click <b>Next</b>.")];
+    }
+    if (S.step === 2) return [T("#runs"), T("#notSure", `<b>The two checkboxes</b><br>
+      • <b>Not sure yet:</b> the key still works, but ${r} must answer within 7 days.<br>
+      • <b>Critical:</b> never paused automatically.<br>Then click <b>Next</b>.`)];
+    if (S.step === 3) return [T("#backup"), T("#days", `<b>How long</b><br>Every key has an end date. The riskier the access, the shorter the longest allowed time. Then click <b>Next</b>.`)];
+    if (S.step === 4) return [T(".kv dd:last-of-type"), T('[data-act="submit"]', `<b>This becomes the key's record:</b> purpose, owner, backup and end date stay attached to it, so anyone can see later why it exists.<br>Use <b>Back</b> to change anything, or click <b>${S.form.emergency ? "Get emergency key" : "Submit request"}</b>.`)];
+    return [T('[data-act="next"]')];
+  }
+  if (S.status === "idle") return [T('.feed [data-act="open"]')];
+  if (S.status === "done") return [T("#tabs")];
+  return [T('[data-view="decider"]')];
+}
+
+function drawPointers() {
+  const min = $("guide").classList.contains("min");
+  const boxes = [$("guide"), ...$("gextra").children];
+  let out = "", hidden = null; // hidden: a target scrolled out of view inside the form or chat
+  const hint = $("scrollhint"); hint.hidden = true;
+  if (!min) pointerTargets().forEach(({ sel }, i) => {
+    let el = document.querySelector(sel);
+    if (el && el.type === "checkbox") el = el.closest("label") || el; // ring the whole row, not the tiny box
+    if (!el || !boxes[i]) return;
+    const g = boxes[i].getBoundingClientRect();
+    let t = el.getBoundingClientRect(), ring = true;
+    const box = el.closest(".mbody, .feed")?.getBoundingClientRect(), mid = t.top + t.height / 2;
+    if (box && (mid > box.bottom || mid < box.top)) {
+      if (hidden) return;
+      hidden = el; ring = false;
+      const down = mid > box.bottom;
+      hint.textContent = down ? "↓ Scroll down" : "↑ Scroll up";
+      hint.hidden = false;
+      hint.style.left = (box.left + box.width / 2) + "px";
+      hint.style.top = (down ? box.bottom - 42 : box.top + 8) + "px";
+      hint.onclick = () => hidden.scrollIntoView({ block: "center", behavior: "smooth" });
+      t = hint.getBoundingClientRect();
+    }
+    if (!t.width || t.bottom < 0 || t.top > innerHeight) return;
+    const tcx = t.left + t.width / 2, tcy = t.top + t.height / 2;
+    // leave the bubble from the side facing the target
+    let sx, sy;
+    if (tcx > g.right) { sx = g.right; sy = Math.min(Math.max(tcy, g.top + 24), g.bottom - 24); }
+    else if (tcx < g.left) { sx = g.left; sy = Math.min(Math.max(tcy, g.top + 24), g.bottom - 24); }
+    else if (tcy < g.top) { sx = Math.min(Math.max(tcx, g.left + 24), g.right - 24); sy = g.top; }
+    else { sx = Math.min(Math.max(tcx, g.left + 24), g.right - 24); sy = g.bottom; }
+    // land just outside the target, on the side facing the bubble
+    let ex, ey;
+    if (t.left > sx + 30) { ex = t.left - 10; ey = tcy; }
+    else if (t.right < sx - 30) { ex = t.right + 10; ey = tcy; }
+    else if (t.bottom < sy) { ex = tcx; ey = t.bottom + 10; }
+    else { ex = tcx; ey = t.top - 10; }
+    // bend: control point pushed sideways off the straight line
+    const dx = ex - sx, dy = ey - sy, len = Math.hypot(dx, dy) || 1;
+    const bend = Math.min(120, len * 0.3);
+    const cx = (sx + ex) / 2 - (dy / len) * bend, cy = (sy + ey) / 2 + (dx / len) * bend;
+    out += `<path class="arrow" d="M${sx} ${sy} Q${cx} ${cy} ${ex} ${ey}" marker-end="url(#ah)"/>`;
+    if (ring) out += `<rect class="ring" x="${t.left - 4}" y="${t.top - 4}" width="${t.width + 8}" height="${t.height + 8}" rx="8"/>`;
+  });
+  $("pgroup").innerHTML = out;
+}
+addEventListener("resize", drawPointers);
+addEventListener("scroll", () => requestAnimationFrame(drawPointers), true);
+new MutationObserver(() => requestAnimationFrame(drawPointers)).observe($("guide"), { attributes: true });
+// Direct links: index.html#R3 opens scenario 3, so the brief can point at each request
+const fromHash = () => SCEN[location.hash.slice(1)] ? location.hash.slice(1) : "R1";
+function go(id) { S = fresh(id); if (fromHash() !== id || !location.hash) location.hash = id; render(); $("feed").scrollTop = 0; }
+addEventListener("hashchange", () => { if (fromHash() !== S.scen) go(fromHash()); });
+if (matchMedia("(max-width: 760px)").matches) $("guide").classList.add("min");
+S = fresh(fromHash()); render();
+</script>
+</body>
+</html>
