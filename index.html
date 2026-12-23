@@ -315,6 +315,7 @@ function guideText() {
     if (S.kind === "emergency") return `<b>${d} reviews the follow-up.</b> ${r} already has an emergency key. Approving this one makes ${r} the owner and ends the emergency key.`;
     return `<b>${d} decides.</b> Approve, decline, or try <b>Approve with less</b>, which offers a smaller version.`;
   }
+  if (S.more) return `<b>If the smaller version doesn't work.</b> ${r} doesn't start again: this goes back to ${first(decider().name)} with the original request. Click <b>Send</b>, or <b>Cancel</b> to close it.`;
   if (S.modal) {
     const tip = { R1: "Low risk: it will be approved automatically.", R2: "Admin rights are High risk, so a person must decide.", R3: "Scroll down to <b>Similar keys</b>: K01 already does this job. Use it instead: that's instant.", R4: "<b>Production is broken</b> is ticked, so an incident link is required." }[S.scen];
     if (S.scen === "R1" && S.step === 1 && S.form.opt !== "zd-counts") {
@@ -365,6 +366,7 @@ function renderRequester() {
       <div class="btns"><button class="btn primary" data-act="open">Request a key</button><button class="btn" data-act="mykeys">My keys</button></div></div>`, "9:00 AM");
   $("feed").innerHTML = home + S.req.join("");
   $("feed").querySelectorAll('[data-act="leak"], [data-act="transfer"], [data-act="collect"]').forEach(b => { b.disabled = S.off || (S.moved && b.dataset.act === "transfer"); });
+  $("feed").querySelectorAll('[data-act="notenough"]').forEach(b => { b.disabled = !!S.moreSent; });
   $("composer").innerHTML = S.status === "idle"
     ? `<button class="box" style="width:100%;background:#fff;cursor:pointer" data-act="open"><span>Message Key Requests, or type <b>/key</b></span><span class="pill">/key</span></button>`
     : `<div class="box"><span>Message Key Requests</span></div>`;
@@ -431,8 +433,31 @@ function openModal() {
   setTimeout(() => { const f = document.querySelector(".modal button, .modal input"); f && f.focus(); }, 0);
 }
 
+// "This isn't enough": the requester answers a smaller approval
+const MORE_WHY = { "gh-admin": "We also release from mobile-app, which I left out of my request.", "sf-edit": "The sync also updates the billing date on Contracts when an invoice is paid." };
+const moreDue = () => S.kind === "emergency" ? "today" : "tomorrow, 3:00 PM";
+function renderMore() {
+  const f = S.form, d = S.decision, who = esc(first(decider().name)), why = f.opt === S.prefill.opt && MORE_WHY[f.opt] || "";
+  $("modal").innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+      <div class="mhead"><h2 id="mtitle">This isn't enough</h2><span class="steps">Goes back to ${who}</span></div>
+      <div class="mbody">
+        <dl class="kv"><dt>You asked for</dt><dd>${esc(opt().label)}</dd>
+          <dt>You got</dt><dd><b>${esc(d.access === "Same access, shorter time" ? opt().label : d.access)}</b>${d.repos ? ` (${esc(d.repos)})` : ""} · ${esc(d.days)} days</dd>
+          <dt>${who}'s reason</dt><dd>“${esc(d.note)}”</dd></dl>
+        <label class="f" for="moreWhy" style="margin-top:18px">What can't you do with this access? (required)</label>
+        <textarea id="moreWhy" placeholder="Name the task that is still blocked">${esc(why)}</textarea>
+        <label class="f" for="moreNeed">What would fix it?</label>
+        <select id="moreNeed"><option>${f.tool === "GitHub" ? "One more repository" : "Access to more data"}</option><option>One more permission</option><option>More time</option><option>The full access I asked for</option></select>
+        <div class="less" style="margin-top:18px"><b>What happens next</b><br>${who} gets this with your original request, due ${moreDue()}. Until then, you can keep using the smaller key.</div>
+      </div>
+      <div class="mfoot"><button class="btn" data-act="moreClose">Cancel</button>
+        <button class="btn primary" data-act="moreSend" ${why ? "" : "disabled"}>Send to ${who}</button></div>
+    </div></div>`;
+}
+
 function renderModal() {
-  document.querySelector(".app").inert = S.modal;
+  document.querySelector(".app").inert = S.modal || !!S.more;
+  if (S.more) { renderMore(); return; }
   if (!S.modal) { $("modal").innerHTML = ""; return; }
   const f = S.form, o = opt(), r = riskOf();
   let body = "";
@@ -655,7 +680,7 @@ function denyBox() {
 function decidedLine() {
   const d = S.decision;
   const txt = d.type === "less" ? "✓ You approved a smaller version" : d.type === "deny" ? "✗ You denied this request" : "✓ You approved this request";
-  return `<div class="note" style="color:${d.type === "deny" ? "var(--high)" : "var(--low)"};font-weight:600">${txt}${S.kind !== "join" && accessRisk() === "High" && d.type !== "deny" ? " · Meera Joshi (Security) approved the same version (simulated)" : ""}</div>`;
+  return `<div class="note" style="color:${d.type === "deny" ? "var(--high)" : "var(--low)"};font-weight:600">${txt}${S.kind !== "join" && accessRisk() === "High" && d.type !== "deny" ? " · Meera Joshi (Security) approved the same version (simulated)" : ""}</div>${S.moreSent ? `<div class="less"><b>${esc(first(me().name))} says this isn't enough</b> · due ${moreDue()}<br>“${esc(S.moreSent.why)}”<br>Would fix it: <b>${esc(S.moreSent.need)}</b></div>` : ""}`;
 }
 
 function decide(type, extra) {
@@ -727,11 +752,19 @@ document.addEventListener("click", (e) => {
     transfer: () => { S.moved = true; S.req.push(botMsg(`<div class="card warn"><h5>📨 Asked ${esc(f.backup)} to take over this key</h5>
       Your backup owner is asked first. You stay responsible until they accept.</div>`)); render(); },
     mykeys: () => go("R5"),
-    notenough: () => toast(`“This isn't enough” sends one tap back to ${first(decider().name)} with your reason, and keeps the same deadline.`),
+    notenough: () => { S.more = true; render(); $("moreWhy").focus(); },
+    moreClose: () => { S.more = false; render(); },
+    moreSend: () => {
+      const why = $("moreWhy").value.trim(), need = $("moreNeed").value; if (!why) return;
+      S.more = false; S.moreSent = { why, need };
+      S.req.push(botMsg(`<div class="card warn"><h5>📨 Sent back to ${esc(decider().name)}</h5>
+      <dl class="kv"><dt>Still blocked</dt><dd>“${esc(why)}”</dd><dt>Would fix it</dt><dd>${esc(need)}</dd><dt>Answer due</dt><dd>${moreDue()}</dd></dl>
+      <div class="note">You can keep using the smaller key until then.</div></div>`, "4:15 PM")); render(); },
   }[a] || (() => {}))();
 });
 document.addEventListener("input", (e) => {
   const id = e.target.id, f = S.form;
+  if (id === "moreWhy") document.querySelector('[data-act="moreSend"]').disabled = !e.target.value.trim();
   if (["why", "runs", "incident", "channel", "repos", "simWhy"].includes(id)) { f[id] = e.target.value; const nb = document.querySelector('[data-act="next"]'); if (nb) nb.disabled = !canNext(); $("gtext").innerHTML = guideText(); requestAnimationFrame(drawPointers); }
 });
 document.addEventListener("change", (e) => {
@@ -740,7 +773,7 @@ document.addEventListener("change", (e) => {
   if (id === "different") { f.simChoice = e.target.checked ? "different" : ""; render(); }
   if (["cat", "backup", "days"].includes(id)) f[id] = e.target.value;
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.modal) { S.modal = false; render(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (S.modal || S.more)) { S.modal = S.more = false; render(); } });
 $("reset").onclick = () => { S = fresh(S.scen); render(); };
 
 function toast(msg) {
@@ -777,6 +810,7 @@ function pointerTargets() {
     if (S.kind === "join") return [T('.feed .card')];
     return [T(S.kind === "review" && S.form.opt === "gh-admin" ? '[data-act="less"]' : '[data-act="approve"]')];
   }
+  if (S.more) return [T("#moreWhy")];
   if (S.modal) {
     if (S.step === 1) {
       if (S.scen === "R1" && S.form.tool !== "Zendesk") return [T('[data-tool="Zendesk"]')];
